@@ -1,0 +1,26 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Only these two Google accounts can open the budget.
+    // Replace both addresses, in lowercase, then press Publish.
+    function isMember() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in [
+          'OSH_EMAIL@gmail.com',
+          'NOBI_EMAIL@gmail.com'
+        ];
+    }
+
+    match /households/main/{col}/{id} {
+      allow read: if isMember();
+      allow delete: if isMember() && col in ['items', 'moves', 'worth'];
+      allow create, update: if isMember()
+        && col in ['meta', 'items', 'moves', 'worth'];
+    }
+
+    // Everything else stays closed.
+  }
+}
