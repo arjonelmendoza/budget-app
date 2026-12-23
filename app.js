@@ -6,7 +6,7 @@
   const wideMq = matchMedia('(min-width: 900px)');
   const now = () => new Date();
   let store, data = null, user, problem = null, form = null, startData = null;
-  const ui = { who: 'n', tab: 'spending', person: 'both', cutWho: 'n', card: null, open: null, k: null, year: null, month: null, sel: {} };
+  const ui = { who: 'n', tab: 'spending', person: 'both', cutWho: 'n', card: null, open: null, k: null, year: null, month: null, sel: {}, group: 'cat', showPaid: false, hidePaid: false };
   try { const w = localStorage.getItem('budget-who'); if (w === 'o' || w === 'n') ui.who = ui.cutWho = w; } catch (e) { /* optional */ }
 
   const DEFAULTS = {
@@ -31,6 +31,7 @@
   // ---------- Small pieces ----------
   const icon = (d, n = 24, w = 2) => `<svg aria-hidden="true" width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const I = {
+    more: icon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>', 22, 2.6),
     left: icon('<path d="M15 5l-7 7 7 7"/>', 20, 2.4), right: icon('<path d="M9 5l7 7-7 7"/>', 20, 2.4), x: icon('<path d="M6 6l12 12M18 6L6 18"/>', 20, 2.4),
     tick: icon('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 16, 3.4), plus: icon('<path d="M12 5v14M5 12h14"/>', 26, 2.6),
     cutoff: icon('<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>'), installments: icon('<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/>'),
@@ -56,36 +57,58 @@
   // ---------- Cutoff ----------
   const topBar = (inner) => `<header class="top">${inner}</header>`;
   const cutNav = (k) => `<div class="datenav"><button type="button" class="round" id="prev" data-act="step" data-v="-1" aria-label="Previous cutoff, ${dateText(C.prev(k))}">${I.left}</button><h1>${fullDate(k)}</h1><button type="button" class="round" id="next" data-act="step" data-v="1" aria-label="Next cutoff, ${dateText(C.next(k))}">${I.right}</button></div>`;
-  const headline = (s) => !s.income ? 'No income yet' : s.left < 0 ? 'Over by ' + C.peso(-s.left) : s.left === 0 ? 'Fully budgeted' : C.peso(s.left) + ' left';
-  const explain = (s) => !s.income ? C.peso(s.planned) + ' planned for this cutoff' : `${C.peso(s.income)} income, ${C.peso(s.planned)} planned`;
-  const todayLink = (k) => k === nowKey() ? '' : `<button type="button" class="link" id="today" data-act="today">Go to ${dateText(nowKey())}</button>`;
+  const status = (s) => !s.income ? 'No income' : s.left < 0 ? C.peso(-s.left) + ' over' : s.left === 0 ? 'Balanced' : C.peso(s.left) + ' left';
+  const mark = (s) => !s.planned && !s.income ? 'Empty' : !s.income ? 'No income' : s.left < 0 ? 'Over' : 'OK';
 
-  function groupsFor(list, k, test) {
-    return set().cats.map((c) => ({ c, rows: list.filter((i) => cat(i.cat).id === c.id && test(i)) })).filter((g) => g.rows.length);
+  // Every cutoff of the year in one strip, with the last and next year one tap away.
+  function strip(k, list) {
+    const y = C.parts(k).y, now1 = nowKey(), keys = [C.key(y - 1, 12, 2), ...C.yearKeys(y), C.key(y + 1, 1, 1)];
+    const st = (q) => { const m = C.P.map((p) => mark(C.summary(list, q, p, kindOf))); return wideMq.matches ? (m.includes('Over') ? 'Over' : m.every((x) => x === 'Empty') ? 'Empty' : m.includes('No income') ? 'No income' : 'OK') : m[C.P.indexOf(ui.who)]; };
+    return `<div class="strip" id="strip" role="group" aria-label="Cutoffs">${keys.map((q) => { const m = st(q), other = C.parts(q).y !== y; return `<button type="button" id="q-${q}" data-act="cut" data-k="${q}" ${q === k ? 'aria-current="date"' : ''} class="${m === 'Over' ? 'over' : ''} ${q === now1 ? 'now' : ''}"><b>${dateText(q, 1)}</b><span>${other ? C.parts(q).y : q === now1 && m === 'OK' ? 'Current' : m}</span></button>`; }).join('')}</div>`;
   }
+  // Income against what is planned. The longer of the two fills the bar.
+  function meter(s) {
+    const top = Math.max(s.income, s.planned) || 1, w = (v) => v / top * 100;
+    const segs = [['savings', 'Savings'], ['expense', 'Bills'], ['fund', 'Funds']];
+    return `<div class="meter" role="img" aria-label="${C.peso(s.planned)} planned${s.income ? ' against ' + C.peso(s.income) + ' income' : ''}"><div class="mbar">${segs.map(([k]) => s[k] ? `<i class="${k}" style="width:${w(s[k])}%"></i>` : '').join('')}</div>${s.income && s.left < 0 ? `<u style="width:${w(-s.left)}%"></u>` : ''}</div>
+      <p class="mlegend">${segs.filter(([k]) => s[k]).map(([k, t]) => `<span><i class="${k}"></i>${t} <b>${C.peso(s[k])}</b></span>`).join('') || '<span>Nothing planned yet</span>'}${s.income && s.left < 0 ? `<span class="bad"><i class="overkey"></i>Over income <b>${C.peso(-s.left)}</b></span>` : ''}</p>`;
+  }
+  const amtInput = (i, k, p) => { const v = C.value(i, k, p); return `<label class="amtin">${kindOf(i) === 'income' ? '<span aria-hidden="true">₱</span>' : ''}<input id="am-${i.id}-${p}" data-chg="amt" data-id="${i.id}" data-p="${p}" inputmode="decimal" autocomplete="off" aria-label="${esc(i.name)}, ${esc(pName(p))}'s amount for this cutoff" value="${v ? v.toLocaleString('en-US', { maximumFractionDigits: 2 }) : ''}" ${wideMq.matches && !v ? 'placeholder="0"' : ''}></label>`; };
+  const incomeRows = (list, k, p) => {
+    const rows = list.filter((i) => kindOf(i) === 'income' && C.value(i, k, p));
+    return rows.length ? rows.map((i) => `<div class="inc"><button type="button" class="linkrow" id="in-${i.id}-${p}" data-act="edit" data-id="${i.id}">${esc(i.name)}</button>${amtInput(i, k, p)}</div>`).join('')
+      : `<div class="inc none"><label for="incq-${p}">${esc(pName(p))}'s income</label><span class="amtin"><span aria-hidden="true">₱</span><input id="incq-${p}" data-chg="income" data-p="${p}" inputmode="decimal" autocomplete="off" placeholder="Enter" value=""></span></div>`;
+  };
+  const groupsFor = (list, k, test) => set().cats.filter((c) => c.kind !== 'income').map((c) => ({ c, rows: list.filter((i) => cat(i.cat).id === c.id && test(i)) })).filter((g) => g.rows.length);
+
   function vCutoff() {
     const k = ui.k, list = items();
     if (wideMq.matches) return vCutoffWide(k, list);
-    const p = ui.who, s = C.summary(list, k, p, kindOf);
-    const groups = groupsFor(list, k, (i) => C.value(i, k, p) > 0);
-    const pct = s.planned ? s.paid / s.planned * 100 : 0;
-    return topBar(cutNav(k) + seg('Person', p, people(), 'who', 'dark')) +
-      `<section class="hero"><div class="heroline"><strong>${headline(s)}</strong>${s.income ? '' : `<button type="button" class="btn gold" id="addinc" data-act="add" data-cat="inc">Add income</button>`}</div><p>${explain(s)}</p>
-      <div class="bar" role="img" aria-label="${C.peso(s.paid)} of ${C.peso(s.planned)} paid"><i style="width:${pct}%"></i></div><p class="ends"><span>${C.peso(s.paid)} paid</span><span>${C.peso(s.toPay)} to pay</span></p></section>
-      <main class="page">${todayLink(k)}<a class="btn soft row" href="#money-${k}"><span>See how much goes to each account</span>${I.right}</a>
-      ${groups.map(({ c, rows }) => `<section class="card"><div class="cardhead"><h2>${esc(c.name)}</h2><b>${C.peso(C.sum(rows.map((i) => C.value(i, k, p))))}</b></div>
-        ${rows.map((i) => { const on = C.paid(i, k, p), sub = c.kind === 'income' ? '' : acctName(i.acct) || 'No account set'; return `<div class="item">${c.kind === 'income' ? '' : check(`pd-${i.id}`, on, i.name + ' paid', `data-act="paid" data-id="${i.id}" data-p="${p}"`)}<button type="button" class="itembtn" id="ed-${i.id}" data-act="edit" data-id="${i.id}"><span><b>${esc(i.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span><span class="r"><b>${C.peso(C.value(i, k, p))}</b>${on && c.kind !== 'income' ? '<small class="ok">Paid</small>' : ''}</span></button></div>`; }).join('')}</section>`).join('') || `<section class="card empty"><h2>Nothing planned yet</h2><p>Add an item, or copy the previous cutoff.</p></section>`}
-      <div class="stack">${s.toPay > 0 ? `<button type="button" class="btn plain" id="allpaid" data-act="allpaid" data-p="${p}">Mark everything as paid</button>` : ''}<button type="button" class="btn plain" id="copy" data-act="copy" data-p="${p}">Copy missing items from ${dateText(C.prev(k))}</button></div></main>`;
+    const p = ui.who, sums = Object.fromEntries(C.P.map((q) => [q, C.summary(list, k, q, kindOf)])), s = sums[p];
+    const has = (i) => C.value(i, k, p) > 0, on = (i) => C.paid(i, k, p), bills = list.filter((i) => kindOf(i) !== 'income' && has(i)), done = bills.filter(on);
+    const row = (i, sub) => `<li class="bill ${on(i) ? 'done' : ''}">${check(`pd-${i.id}`, on(i), i.name + ' paid', `data-act="paid" data-id="${i.id}" data-p="${p}"`)}<button type="button" class="name" id="ed-${i.id}" data-act="edit" data-id="${i.id}"><b>${esc(i.name)}</b><small>${esc(sub)}</small></button>${amtInput(i, k, p)}</li>`;
+    const acct = (i) => acctName(i.acct) || 'No account set';
+    let body;
+    if (!bills.length) body = `<div class="blank"><h2>Nothing planned yet</h2><p>Copy the last cutoff to start, or tap + to add an item.</p><button type="button" class="btn blue" id="copy" data-act="copy" data-p="${p}">Copy from ${dateText(C.prev(k))}</button></div>`;
+    else if (ui.group === 'acct') body = acctRows(k, p).map((r) => { const ok = r.was === r.sum; return `<div class="ghead"><h2>${esc(r.name)}</h2><b>${C.peso(r.sum)}</b>${r.id ? `<button type="button" class="pill" role="checkbox" aria-checked="${ok}" id="gm-${esc(r.id)}" data-act="moved" data-p="${p}" data-id="${esc(r.id)}" data-v="${r.sum}">${ok ? I.tick + 'Money in' : 'Money in?'}</button>` : ''}</div>${r.was != null && !ok ? `<p class="gnote">You put in ${C.peso(r.was)}, but the amount changed.</p>` : ''}<ul>${bills.filter((i) => (i.acct && acctName(i.acct) ? i.acct : '') === r.id).map((i) => row(i, cat(i.cat).name)).join('')}</ul>`; }).join('');
+    else body = (groupsFor(list, k, (i) => has(i) && !on(i)).map(({ c, rows }) => `<div class="ghead"><h2>${esc(c.name)}</h2>${rows.length > 1 ? `<b>${C.peso(C.sum(rows.map((i) => C.value(i, k, p))))}</b>` : ''}</div><ul>${rows.map((i) => row(i, acct(i))).join('')}</ul>`).join('') || '<div class="blank"><h2>All paid</h2><p>Every bill in this cutoff is done.</p></div>') +
+      (done.length ? `<button type="button" class="paidhead" id="paidhead" data-act="showpaid" aria-expanded="${!!ui.showPaid}"><span>Paid (${done.length})</span><b>${C.peso(s.paid)}</b><i>${I.right}</i></button>${ui.showPaid ? `<ul>${done.map((i) => row(i, acct(i))).join('')}</ul>` : ''}` : '');
+    return topBar(strip(k, list) + `<div class="pcards" role="group" aria-label="Person">${C.P.map((q) => { const x = sums[q]; return `<button type="button" id="pc-${q}" data-act="who" data-v="${q}" aria-pressed="${q === p}"><span>${esc(pName(q))}</span><strong class="${x.income && x.left < 0 ? 'over' : ''}">${status(x)}</strong><small>${x.planned && !x.toPay ? 'All paid' : C.peso(x.toPay) + ' to pay'}</small></button>`; }).join('')}</div>`) +
+      `<main class="page cutoff"><section class="card flow"><h1>${fullDate(k)}</h1>${incomeRows(list, k, p)}${meter(s)}</section>
+      <div class="tools">${seg('Group bills by', ui.group, [['cat', 'By category'], ['acct', 'By account']], 'group')}<button type="button" class="round" id="more" data-act="more" aria-label="More actions">${I.more}</button></div>
+      <section class="card bills">${body}</section></main>`;
   }
   function vCutoffWide(k, list) {
     const sums = C.P.map((p) => [p, C.summary(list, k, p, kindOf)]);
-    const groups = groupsFor(list, k, (i) => C.both(i, k) > 0);
-    const cell = (i, p, inc) => { const v = C.value(i, k, p); return `<td class="num">${v ? `<span class="amt">${C.peso(v)}${inc ? '<i class="notick"></i>' : check(`pd-${i.id}-${p}`, C.paid(i, k, p), `${i.name} paid by ${pName(p)}`, `data-act="paid" data-id="${i.id}" data-p="${p}"`)}</span>` : ''}</td>`; };
-    return `<main class="page"><div class="pagehead">${cutNav(k)}<div class="actions">${todayLink(k)}<button type="button" class="btn blue" id="addwide" data-act="add">Add item</button></div></div>
-      <div class="two">${sums.map(([p, s]) => `<section class="card sum"><div><h2 class="small">${esc(pName(p))}</h2><strong class="${s.income && s.left < 0 ? 'bad' : ''}">${headline(s)}</strong><p>${explain(s)}</p><p>${C.peso(s.paid)} paid, ${C.peso(s.toPay)} to pay</p></div>${s.income ? '' : `<button type="button" class="btn gold" id="addinc-${p}" data-act="add" data-cat="inc" data-p="${p}">Add income</button>`}</section>`).join('')}</div>
-      <section class="card flush"><table class="t"><thead><tr><th scope="col">Item</th><th scope="col">Account</th>${C.P.map((p) => `<th scope="col" class="num">${esc(pName(p))}, paid</th>`).join('')}</tr></thead>
-      ${groups.map(({ c, rows }) => `<tbody><tr class="g"><th scope="rowgroup" colspan="2">${esc(c.name)}</th>${C.P.map((p) => `<td class="num"><span class="amt">${C.peso(C.sum(rows.map((i) => C.value(i, k, p))))}<i class="notick"></i></span></td>`).join('')}</tr>${rows.map((i) => `<tr><th scope="row"><button type="button" class="linkrow" id="ed-${i.id}" data-act="edit" data-id="${i.id}">${esc(i.name)}</button></th><td>${c.kind === 'income' ? '' : esc(acctName(i.acct)) || '<span class="mute">No account set</span>'}</td>${C.P.map((p) => cell(i, p, c.kind === 'income')).join('')}</tr>`).join('')}</tbody>`).join('') || '<tbody><tr><td colspan="4" class="none">Nothing planned yet. Add an item, or copy the previous cutoff.</td></tr></tbody>'}
-      </table></section><div class="actions">${C.P.map((p) => `<button type="button" class="btn plain" id="copy-${p}" data-act="copy" data-p="${p}">Copy ${esc(pName(p))}'s missing items from ${dateText(C.prev(k))}</button>`).join('')}${sums.filter(([, s]) => s.toPay > 0).map(([p]) => `<button type="button" class="btn plain" id="all-${p}" data-act="allpaid" data-p="${p}">Mark all of ${esc(pName(p))}'s as paid</button>`).join('')}</div></main>`;
+    const groups = groupsFor(list, k, (i) => C.both(i, k) > 0), hid = ui.hidePaid;
+    const open = (i) => C.P.some((p) => C.value(i, k, p) && !C.paid(i, k, p));
+    const cell = (i, p) => { const v = C.value(i, k, p), on = C.paid(i, k, p); return `<td class="num"><span class="amt ${on && v ? 'done' : ''}">${amtInput(i, k, p)}${v ? check(`pd-${i.id}-${p}`, on, `${i.name} paid by ${pName(p)}`, `data-act="paid" data-id="${i.id}" data-p="${p}"`) : '<i class="notick"></i>'}</span></td>`; };
+    const shown = groups.map((g) => ({ ...g, vis: hid ? g.rows.filter(open) : g.rows })).filter((g) => g.vis.length), paidN = groups.reduce((a, g) => a + g.rows.filter((i) => !open(i)).length, 0);
+    return `<main class="page cutoff"><div class="pagehead">${cutNav(k)}<div class="actions">${k === nowKey() ? '' : `<button type="button" class="link" id="today" data-act="today">Go to ${dateText(nowKey())}</button>`}<button type="button" class="btn plain" id="more" data-act="more">More actions</button><button type="button" class="btn blue" id="addwide" data-act="add">Add item</button></div></div>${strip(k, list)}
+      <div class="two">${sums.map(([p, s]) => `<section class="card flow"><div class="fhead"><h2>${esc(pName(p))}</h2><strong class="${s.income && s.left < 0 ? 'bad' : ''}">${status(s)}</strong></div>${incomeRows(list, k, p)}${meter(s)}<p class="ends mute"><span>${C.peso(s.paid)} paid</span><span>${C.peso(s.toPay)} to pay</span></p></section>`).join('')}</div>
+      <section class="card flush"><table class="t"><thead><tr><th scope="col">Bill</th><th scope="col">Account</th>${C.P.map((p) => `<th scope="col" class="num">${esc(pName(p))}<i class="notick">Paid</i></th>`).join('')}</tr></thead>
+      ${shown.map(({ c, rows, vis }) => `<tbody><tr class="g"><th scope="rowgroup" colspan="2">${esc(c.name)}</th>${C.P.map((p) => { const t = C.sum(rows.map((i) => C.value(i, k, p))); return `<td class="num">${t ? `<span class="amt">${C.peso(t)}<i class="notick"></i></span>` : ''}</td>`; }).join('')}</tr>${vis.map((i) => `<tr><th scope="row"><button type="button" class="linkrow" id="ed-${i.id}" data-act="edit" data-id="${i.id}">${esc(i.name)}</button></th><td>${esc(acctName(i.acct)) || '<span class="mute">No account set</span>'}</td>${C.P.map((p) => cell(i, p)).join('')}</tr>`).join('')}</tbody>`).join('') || `<tbody><tr><td colspan="4" class="none">${groups.length ? 'Everything here is paid.' : 'Nothing planned yet. Add an item, or copy the last cutoff from More actions.'}</td></tr></tbody>`}
+      </table></section>${paidN ? `<button type="button" class="link start" id="hidepaid" data-act="hidepaid">${hid ? `Show ${paidN} paid` : `Hide ${paidN} paid`}</button>` : ''}</main>`;
   }
 
   // ---------- Money per account ----------
@@ -233,12 +256,24 @@
     return `<div class="phone s-${s}">${banner}${body}<nav class="tabs" aria-label="Main">${link('cutoff', 'Cutoff')}${link('installments', 'Installments')}<button type="button" class="plus" id="plus" data-act="${s === 'installments' ? 'inst' : 'add'}" ${s === 'savings' ? 'data-cat="fund"' : ''} aria-label="${s === 'installments' ? 'Add installment' : 'Add item'}">${I.plus}</button>${link('savings', 'Savings')}${link('analytics', 'Analytics')}</nav></div>`;
   }
   const gate = (inner) => `<main class="gate"><img src="${window.APP_ICON || 'icon-192.png'}" alt="" width="72" height="72">${inner}</main>`;
-  let late = false;
+  // Changes only what differs, so the keyboard, focus and scroll stay put.
+  function morph(a, b) {
+    for (const t of [...a.attributes]) if (!b.hasAttribute(t.name) && !(t.name === 'open' && a.nodeName === 'DETAILS')) a.removeAttribute(t.name);
+    for (const t of b.attributes) if (a.getAttribute(t.name) !== t.value) a.setAttribute(t.name, t.value);
+    if (a.nodeName === 'INPUT') { if (a.type !== 'file' && a !== document.activeElement) a.value = b.getAttribute('value') || ''; return; }
+    let at = a.firstChild;
+    for (const n of [...b.childNodes]) {
+      const same = n.id && [...a.children].find((x) => x.id === n.id);
+      if (same && same !== at) { a.insertBefore(same, at); at = same; }
+      if (at && at.nodeType === n.nodeType && at.nodeName === n.nodeName && (at.id || '') === (n.id || '')) {
+        if (n.nodeType === 1) morph(at, n); else if (at.data !== n.data) at.data = n.data;
+        at = at.nextSibling;
+      } else a.insertBefore(n, at);
+    }
+    while (at) { const x = at.nextSibling; at.remove(); at = x; }
+  }
+  let shownKey = '';
   function render() {
-    // Never redraw under someone who is typing in a page field.
-    const a = document.activeElement;
-    if (a && app.contains(a) && a.matches('input:not([type=file])')) { late = true; return; }
-    late = false;
     let html;
     if (problem) html = gate(`<h1>${problem === 'denied' ? "This account isn't on the list" : 'Your budget did not load'}</h1><p>${problem === 'denied' ? `${esc((user || {}).email)} does not have access. Sign in with the other account, or add this email to the Firestore rules.` : esc(problem)}</p><button type="button" class="btn blue" data-act="${problem === 'denied' ? 'signout' : 'reload'}">${problem === 'denied' ? 'Use another account' : 'Try again'}</button>`);
     else if (user === undefined) html = '<p class="wait">Opening your budget…</p>';
@@ -250,13 +285,14 @@
       const s = screen(); html = shell(s, VIEW[s]());
       document.title = `${NAV.find((x) => x[0] === s)[1]} | ${pName('o')} and ${pName('n')} Budget`;
     }
-    const id = a && app.contains(a) ? a.id : null, y = scrollY, det = $('#done') && $('#done').open;
-    app.innerHTML = html;
-    if (det && $('#done')) $('#done').open = true;
-    if (id) { const e = document.getElementById(id); if (e) e.focus({ preventScroll: true }); }
-    scrollTo(0, y);
+    const next = document.createElement('div'); next.innerHTML = html;
+    const a = document.activeElement, id = a && app.contains(a) ? a.id : '';
+    next.id = 'app'; morph(app, next);
+    if (id && document.activeElement !== a) { const e = document.getElementById(id); if (e) e.focus({ preventScroll: true }); }
+    const st = $('#strip'), key = st ? ui.k + wideMq.matches : '';
+    if (st && key !== shownKey) { const c = st.querySelector('[aria-current]'); st.scrollLeft = c.offsetLeft - (st.clientWidth - c.offsetWidth) / 2; }
+    shownKey = key;
   }
-  document.addEventListener('focusout', () => setTimeout(() => { if (late) render(); }));
 
   // ---------- Forms ----------
   const opt = (list, v, blank) => (blank ? `<option value="">${blank}</option>` : '') + list.map((x) => `<option value="${esc(x.id)}" ${x.id === v ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
@@ -365,7 +401,16 @@
     blank: () => store.put('meta', 'settings', clone(DEFAULTS)),
     who(d) { ui.who = d.v; try { localStorage.setItem('budget-who', d.v); } catch (e) { /* optional */ } render(); },
     step: (d) => goCutoff(d.v > 0 ? C.next(ui.k) : C.prev(ui.k)), today: () => goCutoff(nowKey()),
-    paid(d) { const i = items().find((x) => x.id === d.id); store.patch('items', d.id, { ['p.k' + ui.k + d.p]: C.paid(i, ui.k, d.p) ? undefined : true }); },
+    cut: (d) => goCutoff(d.k), group(d) { ui.group = d.v; render(); }, showpaid() { ui.showPaid = !ui.showPaid; render(); }, hidepaid() { ui.hidePaid = !ui.hidePaid; render(); },
+    paid(d) {
+      const i = items().find((x) => x.id === d.id), id = 'p.k' + ui.k + d.p, on = C.paid(i, ui.k, d.p);
+      store.patch('items', d.id, { [id]: on ? undefined : true });
+      if (!on) toast(`${i.name} paid`, () => store.patch('items', d.id, { [id]: undefined }));
+    },
+    more() {
+      const k = ui.k, ps = wideMq.matches ? C.P : [ui.who], list = items(), b = (act, id, t) => `<button type="button" class="btn plain" data-act="${act}" data-p="${id}" data-close="1">${t}</button>`;
+      show(fullDate(k), `<div class="stack">${ps.map((p) => (C.summary(list, k, p, kindOf).toPay ? b('allpaid', p, `Mark all of ${esc(pName(p))}'s bills as paid`) : '') + b('copy', p, `Copy ${esc(pName(p))}'s missing items from ${dateText(C.prev(k))}`)).join('')}<a class="btn plain" href="#money-${k}" data-act="close">Open money per account</a>${k === nowKey() ? '' : b('today', '', `Go to the current cutoff, ${dateText(nowKey())}`)}</div>`, '', { type: 'none' });
+    },
     allpaid(d) { const id = 'p.k' + ui.k + d.p, l = items().filter((i) => kindOf(i) !== 'income' && C.value(i, ui.k, d.p) && !C.paid(i, ui.k, d.p)).map((i) => i.id); patchMany(l.map((x) => [x, { [id]: true }])); toast(`${l.length} ${l.length === 1 ? 'item' : 'items'} marked as paid`, () => patchMany(l.map((x) => [x, { [id]: undefined }]))); },
     copy(d) { const k = ui.k, b = C.prev(k), id = 'a.k' + k + d.p, l = items().filter((i) => !i.inst && C.value(i, b, d.p) && !C.value(i, k, d.p)); if (!l.length) return toast('Nothing to copy. This cutoff already has those items.'); const old = l.map((i) => [i.id, { [id]: (i.a || {})['k' + k + d.p] }]); patchMany(l.map((i) => [i.id, { [id]: C.value(i, b, d.p) }])); toast(`${l.length} ${l.length === 1 ? 'item' : 'items'} copied`, () => patchMany(old)); },
     add: formAdd, edit: (d) => formEdit(d.id), inst: (d) => formInst(d.id), fund: (d) => formFund(d.id),
@@ -393,7 +438,22 @@
   };
   const goodFile = (d) => d && d.app === 'budget' && d.meta && d.meta.settings && Array.isArray(d.meta.settings.cats) && Array.isArray(d.meta.settings.accts) && Array.isArray(d.meta.settings.days) && d.items && typeof d.items === 'object' && Object.keys(d.items).every((k) => /^[\w-]+$/.test(k));
   const CHG = {
-    worth(el) { const v = C.parseAmount(el.value); if (v === null) { toast('Enter the amount as a number.'); el.value = ''; return; } store.patch('worth', el.dataset.id, { ['v.m' + ui.month.replace('-', '')]: el.value.trim() === '' ? undefined : v }); },
+    amt(el) {
+      const { id, p } = el.dataset, k = ui.k, i = items().find((x) => x.id === id), v = C.parseAmount(el.value); if (!i) return;
+      const was = C.value(i, k, p), show1 = (x) => (x ? x.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '');
+      if (v === null) { el.value = show1(was); return toast('Enter the amount as a number, such as 1,500.'); }
+      el.value = show1(v); if (v === was) return;
+      const old = (i.a || {})['k' + k + p];
+      store.patch('items', id, C.setOnce(k, { [p]: v }));
+      toast(v ? `${i.name} is ${C.peso(v)} for this cutoff` : `${i.name} removed from this cutoff`, () => store.patch('items', id, { ['a.k' + k + p]: old }));
+    },
+    income(el) {
+      const p = el.dataset.p, k = ui.k, v = C.parseAmount(el.value); if (v === null) { el.value = ''; return toast('Enter the income as a number, such as 15,000.'); } if (!v) return;
+      const i = items().find((x) => kindOf(x) === 'income'), c = set().cats.find((x) => x.kind === 'income'), id = i ? i.id : newId();
+      store.patch('items', id, i ? C.setOnce(k, { [p]: v }) : { name: 'Salary', cat: c.id, acct: null, note: '', order: 1, ...C.setOnce(k, { [p]: v }) });
+      toast(`${pName(p)}'s income saved`, () => (i ? store.patch('items', id, { ['a.k' + k + p]: undefined }) : store.remove('items', id)));
+    },
+    worth(el) { const v = C.parseAmount(el.value); if (v === null) { toast('Enter the amount as a number.'); el.value = el.defaultValue; return; } store.patch('worth', el.dataset.id, { ['v.m' + ui.month.replace('-', '')]: el.value.trim() === '' ? undefined : v }); },
     person(el) { const v = el.value.trim(); if (v) store.patch('meta', 'settings', { ['people.' + el.dataset.p]: v }); else el.value = pName(el.dataset.p); },
     day(el) { const d = days().slice(), v = +el.value; d[el.dataset.i] = v; if (!Number.isInteger(v) || v < 1 || v > 31 || d[0] >= d[1]) { toast('Use days from 1 to 31, with the first cutoff before the second.'); el.value = days()[el.dataset.i]; return; } store.patch('meta', 'settings', { days: d }); },
     acct(el) { const v = el.value.trim(); if (!v) { el.value = acctName(el.dataset.id); return; } store.patch('meta', 'settings', { accts: set().accts.map((a) => a.id === el.dataset.id ? { ...a, name: v } : a) }); },
@@ -406,10 +466,11 @@
       show('Replace your budget?', `<p>This file has ${Object.keys(d.items).length} items. It replaces everything in the app now, for both of you.</p><div class="stack"><button type="button" class="btn danger" data-act="restore">Replace everything</button><button type="button" class="btn plain" data-act="close">Keep what I have</button></div>`, '', { type: 'none' });
     }
   };
-  document.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b && ACT[b.dataset.act]) ACT[b.dataset.act](b.dataset, b); else if (e.target === sheet) close(); });
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b && ACT[b.dataset.act]) { if (b.dataset.close) close(); ACT[b.dataset.act](b.dataset, b); } else if (e.target === sheet) close(); });
   document.addEventListener('change', (e) => { const c = e.target.dataset && CHG[e.target.dataset.chg]; if (c) c(e.target); });
   document.addEventListener('mouseover', (e) => { const b = e.target.closest('.colset button'); if (b && wideMq.matches && ui.sel[b.dataset.id] !== +b.dataset.v) ACT.pick(b.dataset); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.dataset && e.target.dataset.chg) e.target.blur(); });
+  document.addEventListener('focusin', (e) => { if (e.target.matches('.amtin input')) e.target.select(); });
   sheet.addEventListener('input', () => { if (form && form.type === 'inst') preview(); });
   sheet.addEventListener('submit', (e) => { e.preventDefault(); if (form && SAVE[form.type] && SAVE[form.type](e.target.elements)) { close(); render(); } });
   sheet.addEventListener('close', () => { form = null; });
